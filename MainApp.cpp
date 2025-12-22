@@ -1,353 +1,261 @@
 ﻿#include "MainApp.h"
-#include <wx/listctrl.h>
-#include <wx/stattext.h>
-#include <wx/gbsizer.h>
-#include <wx/menu.h>
+#include <wx/menu.h>     // 解決截圖 1 的 wxMenu 錯誤
 #include <wx/msgdlg.h>
 #include <wx/accel.h>
-#include <wx/panel.h>
-#include <wx/sizer.h>
-#include <wx/event.h>
-#include <wx/wfstream.h> // 確保 wxFileExists 可用
 #include <wx/image.h>
+#include <wx/statbmp.h>
+#include <wx/wfstream.h>
 
-// ------------------------------------
-// (1) 實現 MainFrameLogic 類別 (構造函數)
-// ------------------------------------
-MainFrameLogic::MainFrameLogic(wxWindow* parent) :
-	MyFrame1(parent)
-{
-	// *** 1.1 ListCtrl 初始化 ***
-	// 【強制修正 ListCtrl 樣式】
-	m_listCtrl1->SetWindowStyleFlag(wxLC_REPORT | wxLC_HRULES | wxLC_VRULES | wxLC_SINGLE_SEL);
-	m_listCtrl1->ClearAll();
-	m_listCtrl1->InsertColumn(0, wxT("名稱"), wxLIST_FORMAT_LEFT, 150);
-	m_listCtrl1->InsertColumn(1, wxT("數量"), wxLIST_FORMAT_CENTER, 60);
-	m_listCtrl1->InsertColumn(2, wxT("單價"), wxLIST_FORMAT_RIGHT, 80);
-	m_listCtrl1->InsertColumn(3, wxT("小計"), wxLIST_FORMAT_RIGHT, 90);
-
-	// *** 1.2 圖片預載入邏輯 ***
-	// 【新增】預載所有圖片到快取（一次載入，永遠不重複）
-	const wxString imgPath = wxT("images/");
-	// 確保 wxWidgets 圖片處理器已被初始化
-	wxImage::AddHandler(new wxPNGHandler);
-
-	struct { wxString name; wxString file; } items[] = {
-		{wxT("牛肉麵"), wxT("牛肉麵.png")}, {wxT("排骨飯"), wxT("排骨飯.png")}, {wxT("義大利麵"), wxT("義大利麵.png")},
-		{wxT("經典拿鐵"), wxT("經典拿鐵.png")}, {wxT("紅茶"), wxT("紅茶.png")}, {wxT("柳橙汁"), wxT("柳橙汁.png")},
-		{wxT("蘋果派"), wxT("蘋果派.png")}, {wxT("巧克力蛋糕"), wxT("巧克力蛋糕.png")}
-	};
-
-	for (const auto& it : items) {
-		wxString fullPath = imgPath + it.file;
-		if (wxFileExists(fullPath)) {
-			// 載入圖片
-			m_imageCache[it.name] = wxBitmap(fullPath, wxBITMAP_TYPE_PNG);
-
-			// 若圖太大会自動縮小到 140x140
-			if (m_imageCache[it.name].IsOk() && m_imageCache[it.name].GetWidth() > 140) {
-				wxImage img = m_imageCache[it.name].ConvertToImage();
-				img.Rescale(140, 140, wxIMAGE_QUALITY_HIGH);
-				m_imageCache[it.name] = wxBitmap(img);
-			}
-		}
-	}
-
-	// *** 1.3 綁定事件 ***
-	// 綁定結帳按鈕 (m_button2)
-	m_button2->Bind(wxEVT_COMMAND_BUTTON_CLICKED, &MainFrameLogic::OnCheckout, this);
-	// 綁定分類按鈕
-	m_button3->Bind(wxEVT_COMMAND_BUTTON_CLICKED, &MainFrameLogic::OnCategoryClick, this);
-	m_button4->Bind(wxEVT_COMMAND_BUTTON_CLICKED, &MainFrameLogic::OnCategoryClick, this);
-	m_button5->Bind(wxEVT_COMMAND_BUTTON_CLICKED, &MainFrameLogic::OnCategoryClick, this);
-	// 綁定登出按鈕 (m_button1)
-	m_button1->Bind(wxEVT_COMMAND_BUTTON_CLICKED, &MainFrameLogic::OnLogout, this);
-	// 綁定 ListCtrl 上的右鍵點擊事件
-	m_listCtrl1->Bind(wxEVT_LIST_ITEM_RIGHT_CLICK, &MainFrameLogic::OnCartRightClick, this);
-
-	// 【修正 Connect 事件類型】: 處理右鍵選單
-	this->Connect(REMOVE_ITEM_BASE_ID, REMOVE_ITEM_BASE_ID + 9999, wxEVT_COMMAND_MENU_SELECTED,
-		wxCommandEventHandler(MainFrameLogic::OnRemoveItem));
-
-	// 應用程式啟動時：動態生成初始菜單 (主食)
-	PopulateMenuPanel(wxT("主食"));
-
-	// *** 1.4 綁定鍵盤熱鍵 (F1 結帳) ***
-	wxAcceleratorEntry entries[1];
-	entries[0].Set(wxACCEL_NORMAL, WXK_F1, m_button2->GetId());
-	wxAcceleratorTable accel(1, entries);
-	SetAcceleratorTable(accel);
-}
-
-// 析構函數：清理所有動態分配的 CartItem 指針
-MainFrameLogic::~MainFrameLogic()
-{
-	for (CartItem* ptr : m_itemPointers) {
-		delete ptr;
-	}
-}
-
-// ------------------------------------
-// (2) 實現事件處理函數
-// ------------------------------------
-void MainFrameLogic::OnItemClick(wxMouseEvent& event)
-{
-	wxPanel* clickedPanel = dynamic_cast<wxPanel*>(event.GetEventObject());
-	if (!clickedPanel) return;
-
-	// 取得儲存在 Panel ClientData 中的商品數據
-	CartItem* itemData = static_cast<CartItem*>(clickedPanel->GetClientData());
-	if (!itemData) return;
-
-	wxString itemName = itemData->name;
-	double itemPrice = itemData->price;
-
-	bool found = false;
-	for (auto& item : m_cartItems)
-	{
-		if (item.name == itemName)
-		{
-			item.quantity++;
-			found = true;
-			break;
-		}
-	}
-
-	if (!found)
-	{
-		// 如果購物車中沒有，新增一項
-		m_cartItems.push_back({ itemName, itemPrice, 1 });
-	}
-
-	UpdateCartUI();
-	UpdateTotalUI();
-}
-
-void MainFrameLogic::OnCheckout(wxCommandEvent& event)
-{
-	if (m_cartItems.empty()) {
-		wxMessageBox(wxT("購物車是空的，無法結帳。"), wxT("結帳錯誤"), wxOK | wxICON_EXCLAMATION);
-		return;
-	}
-
-	double total = 0.0;
-	for (const auto& item : m_cartItems)
-	{
-		total += item.price * item.quantity;
-	}
-
-	wxString msg = wxString::Format(wxT("成功結帳！\n總金額：$%.2f\n正在列印收據..."), total);
-	wxMessageBox(msg, wxT("交易完成"), wxOK | wxICON_INFORMATION);
-
-	ClearCart();
-}
-
-void MainFrameLogic::OnCategoryClick(wxCommandEvent& event)
-{
-	wxButton* clickedButton = dynamic_cast<wxButton*>(event.GetEventObject());
-	if (!clickedButton) return;
-
-	wxString category = clickedButton->GetLabel();
-	PopulateMenuPanel(category);
-}
-
-void MainFrameLogic::OnLogout(wxCommandEvent& event)
-{
-	this->Close(true); // 關閉主視窗
-}
-
-// 處理 ListCtrl 上的右鍵點擊事件
-void MainFrameLogic::OnCartRightClick(wxListEvent& event)
-{
-	long itemIndex = event.GetIndex();
-	if (itemIndex == wxNOT_FOUND) {
-		return;
-	}
-
-	// 將行索引編碼到 ID 中，以便在 OnRemoveItem 中識別
-	int menuId = REMOVE_ITEM_BASE_ID + itemIndex;
-
-	wxMenu menu;
-	menu.Append(menuId, wxT("移除商品"));
-
-	PopupMenu(&menu, event.GetPoint());
-}
-
-// 處理菜單點擊 (實際移除商品)
-void MainFrameLogic::OnRemoveItem(wxCommandEvent& event)
-{
-	int menuId = event.GetId();
-	if (menuId < REMOVE_ITEM_BASE_ID) {
-		return;
-	}
-
-	// 解碼出行索引
-	long indexToRemove = menuId - REMOVE_ITEM_BASE_ID;
-
-	if (indexToRemove >= 0 && indexToRemove < static_cast<long>(m_cartItems.size()))
-	{
-		m_cartItems.erase(m_cartItems.begin() + indexToRemove);
-		UpdateCartUI();
-		UpdateTotalUI();
-	}
-}
-
-// ------------------------------------
-// (3) 實現購物車數據與 UI 更新函數
-// ------------------------------------
-void MainFrameLogic::UpdateCartUI()
-{
-	m_listCtrl1->DeleteAllItems();
-	int row = 0;
-	for (const auto& item : m_cartItems)
-	{
-		double subtotal = item.quantity * item.price;
-
-		long index = m_listCtrl1->InsertItem(row, item.name);
-		m_listCtrl1->SetItem(index, 1, wxString::Format(wxT("%d"), item.quantity));
-		m_listCtrl1->SetItem(index, 2, wxString::Format(wxT("%.2f"), item.price));
-		m_listCtrl1->SetItem(index, 3, wxString::Format(wxT("%.2f"), subtotal));
-		row++;
-	}
-}
-
-void MainFrameLogic::UpdateTotalUI()
-{
-	double total = 0.0;
-	for (const auto& item : m_cartItems)
-	{
-		total += item.price * item.quantity;
-	}
-
-	// 假設 m_staticText9 是總計金額的顯示元件
-	m_staticText9->SetLabel(wxString::Format(wxT("總計金額: $%.2f"), total));
-	m_staticText9->Layout();
-}
-
-void MainFrameLogic::ClearCart()
-{
-	m_cartItems.clear();
-	UpdateCartUI();
-	UpdateTotalUI();
-}
-
-// ------------------------------------
-// (4) 實現商品生成函數 (PopulateMenuPanel)
-// ------------------------------------
-void MainFrameLogic::PopulateMenuPanel(const wxString& category)
-{
-	wxGridSizer* gridSizer = dynamic_cast<wxGridSizer*>(m_scrolledWindow1->GetSizer());
-
-	// 【修正 Sizer 缺失】如果 Sizer 不存在，手動創建並設置 (2 欄)
-	if (!gridSizer)
-	{
-		gridSizer = new wxGridSizer(2, 0, 0); // 2 欄
-		m_scrolledWindow1->SetSizer(gridSizer);
-	}
-
-	// 清除舊的商品
-	gridSizer->Clear(true);
-
-	// *** 釋放之前分配給 Panel 的 ClientData 記憶體 (關鍵的記憶體清理) ***
-	for (CartItem* ptr : m_itemPointers) {
-		delete ptr;
-	}
-	m_itemPointers.clear(); // 清空指針列表
-
-	// *** 模擬數據庫/菜單數據 ***
-	std::vector<CartItem> menuItems;
-	if (category == wxT("主食")) {
-		menuItems.push_back({ wxT("牛肉麵"), 180.0, 0 });
-		menuItems.push_back({ wxT("排骨飯"), 120.0, 0 });
-		menuItems.push_back({ wxT("義大利麵"), 200.0, 0 });
-	}
-	else if (category == wxT("飲料")) {
-		menuItems.push_back({ wxT("經典拿鐵"), 75.0, 0 });
-		menuItems.push_back({ wxT("紅茶"), 30.0, 0 });
-		menuItems.push_back({ wxT("柳橙汁"), 65.0, 0 });
-	}
-	else if (category == wxT("甜點")) {
-		menuItems.push_back({ wxT("蘋果派"), 50.0, 0 });
-		menuItems.push_back({ wxT("巧克力蛋糕"), 90.0, 0 });
-	}
-
-	// 根據菜單數據動態創建新的商品卡片
-	for (const auto& item : menuItems)
-	{
-		// 卡片 Panel
-		wxPanel* itemPanel = new wxPanel(m_scrolledWindow1, wxID_ANY, wxDefaultPosition, wxSize(160, 200),
-			wxBORDER_SIMPLE);
-		itemPanel->SetBackgroundColour(wxColour(255, 255, 255));
-		wxBoxSizer* panelSizer = new wxBoxSizer(wxVERTICAL);
-
-		// 圖片或佔位符
-		auto it = m_imageCache.find(item.name);
-		if (it != m_imageCache.end() && it->second.IsOk()) {
-			// 圖片
-			wxStaticBitmap* bmp = new wxStaticBitmap(itemPanel, wxID_ANY, it->second);
-			panelSizer->Add(bmp, 0, wxALIGN_CENTER | wxALL, 8);
-		}
-		else {
-			// 沒圖片就顯示灰底+文字佔位符
-			wxPanel* placeholder = new wxPanel(itemPanel, wxID_ANY, wxDefaultPosition, wxSize(140, 100));
-			placeholder->SetBackgroundColour(wxColour(240, 240, 240));
-			wxStaticText* noimg = new wxStaticText(placeholder, wxID_ANY, wxT("無圖片"),
-				wxDefaultPosition, wxDefaultSize, wxALIGN_CENTER);
-			noimg->SetForegroundColour(*wxLIGHT_GREY);
-			wxBoxSizer* phs = new wxBoxSizer(wxVERTICAL);
-			phs->AddStretchSpacer();
-			phs->Add(noimg, 0, wxALIGN_CENTER);
-			phs->AddStretchSpacer();
-			placeholder->SetSizer(phs);
-			panelSizer->Add(placeholder, 0, wxALIGN_CENTER | wxALL, 8);
-		}
-
-		// 名稱
-		wxStaticText* nameText = new wxStaticText(itemPanel, wxID_ANY, item.name,
-			wxDefaultPosition, wxDefaultSize, wxALIGN_CENTER_HORIZONTAL);
-		nameText->SetFont(wxFont(12, wxFONTFAMILY_DEFAULT, wxFONTSTYLE_NORMAL, wxFONTWEIGHT_BOLD));
-		panelSizer->Add(nameText, 0, wxALIGN_CENTER | wxLEFT | wxRIGHT, 10);
-
-		// 價格
-		wxStaticText* priceText = new wxStaticText(itemPanel, wxID_ANY,
-			wxString::Format(wxT("$%.0f"), item.price), wxDefaultPosition, wxDefaultSize, wxALIGN_CENTER_HORIZONTAL);
-		priceText->SetForegroundColour(wxColour(220, 50, 50));
-		priceText->SetFont(wxFont(14, wxFONTFAMILY_DEFAULT, wxFONTSTYLE_NORMAL, wxFONTWEIGHT_BOLD));
-		panelSizer->Add(priceText, 0, wxALIGN_CENTER | wxBOTTOM, 10);
-
-		itemPanel->SetSizerAndFit(panelSizer);
-		itemPanel->Layout();
-
-		// 綁定點擊與資料 (動態分配 CartItem 並儲存指標)
-		CartItem* newItemPtr = new CartItem(item);
-		itemPanel->SetClientData(newItemPtr);
-		m_itemPointers.push_back(newItemPtr); // 儲存指標以便後續清理
-
-		itemPanel->Bind(wxEVT_LEFT_DOWN, &MainFrameLogic::OnItemClick, this);
-		gridSizer->Add(itemPanel, 0, wxALL, 8);
-	}
-
-	// (5) 調整滾動視窗與介面
-	// 【修正：強制更新 Sizer 尺寸】
-	gridSizer->Fit(m_scrolledWindow1);
-	m_scrolledWindow1->SetVirtualSize(gridSizer->GetMinSize());
-	m_scrolledWindow1->Layout();
-	m_scrolledWindow1->Refresh();
-	this->Layout();
-}
-
-// ------------------------------------
-// (5) 實現應用程式入口 (main)
-// ------------------------------------
-bool MyApp::OnInit()
-{
-	// 初始化 wxWidgets 圖片處理器
-	wxImage::AddHandler(new wxPNGHandler);
-
-	MainFrameLogic* frame = new MainFrameLogic(NULL);
-	frame->Show(true);
-	return true;
-}
-
-// 啟動應用程式
 wxIMPLEMENT_APP(MyApp);
+
+// ===================== ScanCardDialog 實作 =====================
+ScanCardDialog::ScanCardDialog(wxWindow* parent)
+    : wxDialog(parent, wxID_ANY, wxT("支付確認"), wxDefaultPosition, wxSize(300, 200)) {
+    wxBoxSizer* sizer = new wxBoxSizer(wxVERTICAL);
+    wxStaticText* text = new wxStaticText(this, wxID_ANY, wxT("請出示條碼或感應卡片"), wxDefaultPosition, wxDefaultSize, wxALIGN_CENTER);
+    text->SetFont(wxFont(12, wxFONTFAMILY_DEFAULT, wxFONTSTYLE_NORMAL, wxFONTWEIGHT_BOLD));
+    wxButton* btnNext = new wxButton(this, wxID_OK, wxT("下一步"));
+    sizer->AddStretchSpacer();
+    sizer->Add(text, 0, wxALIGN_CENTER | wxALL, 20);
+    sizer->Add(btnNext, 0, wxALIGN_CENTER | wxBOTTOM, 20);
+    sizer->AddStretchSpacer();
+    SetSizer(sizer);
+}
+
+// ===================== PaymentDialog 實作 =====================
+PaymentDialog::PaymentDialog(wxWindow* parent, double originalTotal, const std::vector<CartItem>& items)
+    : wxDialog(parent, wxID_ANY, wxT("結帳付款"), wxDefaultPosition, wxSize(400, 500)),
+    m_originalTotal(originalTotal), m_finalTotal(originalTotal), m_items(items), m_itemPointers(*(new std::vector<CartItem*>())) {
+
+    wxBoxSizer* mainSizer = new wxBoxSizer(wxVERTICAL);
+    wxStaticBoxSizer* topSizer = new wxStaticBoxSizer(wxVERTICAL, this, wxT("優惠券折扣"));
+    wxBoxSizer* couponRow = new wxBoxSizer(wxHORIZONTAL);
+    m_couponInput = new wxTextCtrl(this, wxID_ANY, wxEmptyString);
+    wxButton* btnApply = new wxButton(this, wxID_ANY, wxT("套用"));
+    couponRow->Add(m_couponInput, 1, wxALL, 5);
+    couponRow->Add(btnApply, 0, wxALL, 5);
+    topSizer->Add(couponRow, 0, wxEXPAND);
+    btnApply->Bind(wxEVT_BUTTON, &PaymentDialog::OnApplyCoupon, this);
+
+    wxStaticBoxSizer* midSizer = new wxStaticBoxSizer(wxVERTICAL, this, wxT("付款方式"));
+    wxArrayString choices;
+    choices.Add(wxT("現金付款")); choices.Add(wxT("LINE Pay")); choices.Add(wxT("Apple Pay")); choices.Add(wxT("信用卡"));
+    m_payMethod = new wxChoice(this, wxID_ANY, wxDefaultPosition, wxDefaultSize, choices);
+    m_payMethod->SetSelection(0);
+    midSizer->Add(m_payMethod, 0, wxEXPAND | wxALL, 10);
+
+    wxStaticBoxSizer* botSizer = new wxStaticBoxSizer(wxVERTICAL, this, wxT("訂單摘要"));
+    wxTextCtrl* summary = new wxTextCtrl(this, wxID_ANY, wxEmptyString, wxDefaultPosition, wxSize(-1, 100), wxTE_MULTILINE | wxTE_READONLY);
+    wxString content;
+    for (const auto& i : m_items) content += wxString::Format(wxT("%s x%d - $%.0f\n"), i.name, i.quantity, i.price * i.quantity);
+    summary->SetValue(content);
+    m_priceLabel = new wxStaticText(this, wxID_ANY, wxString::Format(wxT("應付總額：$%.2f"), m_finalTotal));
+    m_priceLabel->SetFont(wxFont(14, wxFONTFAMILY_DEFAULT, wxFONTSTYLE_NORMAL, wxFONTWEIGHT_BOLD));
+    m_priceLabel->SetForegroundColour(*wxRED);
+    botSizer->Add(summary, 1, wxEXPAND | wxALL, 5);
+    botSizer->Add(m_priceLabel, 0, wxALIGN_RIGHT | wxALL, 5);
+
+    wxButton* btnConfirm = new wxButton(this, wxID_ANY, wxT("確認支付"));
+    btnConfirm->Bind(wxEVT_BUTTON, &PaymentDialog::OnConfirm, this);
+
+    mainSizer->Add(topSizer, 1, wxEXPAND | wxALL, 10);
+    mainSizer->Add(midSizer, 1, wxEXPAND | wxALL, 10);
+    mainSizer->Add(botSizer, 1, wxEXPAND | wxALL, 10);
+    mainSizer->Add(btnConfirm, 0, wxALIGN_CENTER | wxBOTTOM, 10);
+    SetSizer(mainSizer);
+}
+
+void PaymentDialog::OnApplyCoupon(wxCommandEvent& event) {
+    if (m_couponInput->GetValue().Upper() == wxT("DISCOUNT")) {
+        m_finalTotal = m_originalTotal * 0.9;
+        wxMessageBox(wxT("已套用 9 折優惠！"));
+    }
+    else { m_finalTotal = m_originalTotal; }
+    m_priceLabel->SetLabel(wxString::Format(wxT("應付總額：$%.2f"), m_finalTotal));
+}
+
+void PaymentDialog::OnConfirm(wxCommandEvent& event) {
+    wxString method = m_payMethod->GetString(m_payMethod->GetSelection());
+    if (method == wxT("現金付款")) {
+        wxMessageBox(wxT("請到櫃台進行現金結帳。"), wxT("前往櫃台"));
+        EndModal(wxID_OK);
+    }
+    else {
+        this->Hide();
+        ScanCardDialog scanDial(this);
+        if (scanDial.ShowModal() == wxID_OK) {
+            wxMessageBox(wxT("支付成功！感謝您的訂購。"), wxT("系統訊息"));
+            EndModal(wxID_OK);
+        }
+        else { this->Show(); }
+    }
+}
+
+// ===================== EntryFrame 實作 (解決截圖 2 問題) =====================
+EntryFrame::EntryFrame(wxWindow* parent) : EntryFrameBase(parent) {
+    m_buttonDineIn->Bind(wxEVT_COMMAND_BUTTON_CLICKED, &EntryFrame::OnDineInClicked, this);
+    m_buttonTakeOut->Bind(wxEVT_COMMAND_BUTTON_CLICKED, &EntryFrame::OnTakeOutClicked, this);
+    m_button8->Bind(wxEVT_COMMAND_BUTTON_CLICKED, &EntryFrame::OnNextStep, this);
+    m_buttonBack->Bind(wxEVT_COMMAND_BUTTON_CLICKED, &EntryFrame::OnBackClicked, this);
+    HideTablePanelAndControls();
+}
+
+void EntryFrame::HideTablePanelAndControls() { m_panelTableNo->Hide(); m_button8->Hide(); m_buttonBack->Hide(); this->Layout(); }
+
+void EntryFrame::OnDineInClicked(wxCommandEvent& event) {
+    m_panelTableNo->Show(); m_button8->Show(); m_buttonBack->Show();
+    m_buttonDineIn->Hide(); m_buttonTakeOut->Hide();
+    this->Layout(); m_textCtrlTableNo->SetFocus();
+}
+
+void EntryFrame::OnTakeOutClicked(wxCommandEvent& event) {
+    m_panelTableNo->Hide(); m_button8->Show(); m_buttonBack->Show();
+    m_buttonDineIn->Hide(); m_buttonTakeOut->Hide(); this->Layout();
+}
+
+void EntryFrame::OnBackClicked(wxCommandEvent& event) { HideTablePanelAndControls(); m_buttonDineIn->Show(); m_buttonTakeOut->Show(); this->Layout(); }
+
+void EntryFrame::OnNextStep(wxCommandEvent& event) {
+    wxString type = m_panelTableNo->IsShown() ? wxT("內用") : wxT("外帶");
+    wxString table = wxT("N/A");
+    if (m_panelTableNo->IsShown()) {
+        table = m_textCtrlTableNo->GetValue().Trim();
+        if (table.IsEmpty() || !table.IsNumber()) { wxMessageBox(wxT("請輸入有效桌號。")); return; }
+    }
+    StartPOS(type, table);
+}
+
+void EntryFrame::StartPOS(const wxString& orderType, const wxString& tableNo) {
+    MainFrameLogic* posFrame = new MainFrameLogic(NULL, orderType, tableNo);
+    posFrame->Show(true);
+    this->Destroy();
+}
+
+// ===================== MainFrameLogic 實作 (解決截圖 3 問題) =====================
+MainFrameLogic::MainFrameLogic(wxWindow* parent, const wxString& orderType, const wxString& tableNo)
+    : MyFrame1(parent), m_orderType(orderType), m_tableNo(tableNo) {
+    this->SetTitle(wxString::Format(wxT("POS點餐系統 - %s (桌號: %s)"), m_orderType, m_tableNo));
+    m_listCtrl1->SetWindowStyle(wxLC_REPORT | wxLC_HRULES | wxLC_VRULES);
+    m_listCtrl1->ClearAll();
+    m_listCtrl1->InsertColumn(0, wxT("名稱"), wxLIST_FORMAT_LEFT, 150);
+    m_listCtrl1->InsertColumn(1, wxT("數量"), wxLIST_FORMAT_CENTER, 60);
+    m_listCtrl1->InsertColumn(2, wxT("單價"), wxLIST_FORMAT_RIGHT, 80);
+    m_listCtrl1->InsertColumn(3, wxT("小計"), wxLIST_FORMAT_RIGHT, 90);
+    InitImageCache();
+    m_button2->Bind(wxEVT_COMMAND_BUTTON_CLICKED, &MainFrameLogic::OnCheckout, this);
+    m_button3->Bind(wxEVT_COMMAND_BUTTON_CLICKED, &MainFrameLogic::OnCategoryClick, this);
+    m_button4->Bind(wxEVT_COMMAND_BUTTON_CLICKED, &MainFrameLogic::OnCategoryClick, this);
+    m_button5->Bind(wxEVT_COMMAND_BUTTON_CLICKED, &MainFrameLogic::OnCategoryClick, this);
+    m_button1->Bind(wxEVT_COMMAND_BUTTON_CLICKED, &MainFrameLogic::OnLogout, this);
+    m_listCtrl1->Bind(wxEVT_LIST_ITEM_RIGHT_CLICK, &MainFrameLogic::OnCartRightClick, this);
+    this->Connect(REMOVE_ITEM_BASE_ID, REMOVE_ITEM_BASE_ID + 999, wxEVT_COMMAND_MENU_SELECTED, wxCommandEventHandler(MainFrameLogic::OnRemoveItem));
+    PopulateMenuPanel(wxT("主食"));
+}
+
+void MainFrameLogic::ClearCart() { // 實作 ClearCart，解決 LNK2019
+    m_cartItems.clear();
+    UpdateCartUI();
+    UpdateTotalUI();
+}
+
+void MainFrameLogic::OnCheckout(wxCommandEvent& event) {
+    if (m_cartItems.empty()) { wxMessageBox(wxT("購物車為空！")); return; }
+    double total = 0;
+    for (const auto& i : m_cartItems) total += i.price * i.quantity;
+    PaymentDialog dial(this, total, m_cartItems);
+    if (dial.ShowModal() == wxID_OK) { ClearCart(); }
+}
+
+void MainFrameLogic::InitImageCache() {
+    wxImage::AddHandler(new wxPNGHandler);
+    const wxString imgPath = wxT("images/");
+    struct { wxString name; wxString file; } items[] = {
+        {wxT("牛肉麵"), wxT("牛肉麵.png")}, {wxT("排骨飯"), wxT("排骨飯.png")}, {wxT("義大利麵"), wxT("義大利麵.png")},
+        {wxT("咖哩飯"), wxT("咖哩飯.png")}, {wxT("經典拿鐵"), wxT("經典拿鐵.png")}, {wxT("紅茶"), wxT("紅茶.png")},
+        {wxT("柳橙汁"), wxT("柳橙汁.png")}, {wxT("可樂"), wxT("可樂.png")}, {wxT("蘋果派"), wxT("蘋果派.png")},
+        {wxT("巧克力蛋糕"), wxT("巧克力蛋糕.png")}, {wxT("提拉米蘇"), wxT("提拉米蘇.png")}, {wxT("布丁"), wxT("布丁.png")}
+    };
+    for (const auto& it : items) {
+        wxString fullPath = imgPath + it.file;
+        if (wxFileExists(fullPath)) {
+            wxImage img;
+            if (img.LoadFile(fullPath, wxBITMAP_TYPE_PNG)) {
+                if (img.GetWidth() > 140) img.Rescale(140, 140, wxIMAGE_QUALITY_HIGH);
+                m_imageCache[it.name] = wxBitmap(img);
+            }
+        }
+    }
+}
+
+void MainFrameLogic::PopulateMenuPanel(const wxString& category) {
+    wxGridSizer* gridSizer = dynamic_cast<wxGridSizer*>(m_scrolledWindow1->GetSizer());
+    if (!gridSizer) { gridSizer = new wxGridSizer(2, 0, 0); m_scrolledWindow1->SetSizer(gridSizer); }
+    gridSizer->Clear(true);
+    for (CartItem* ptr : m_itemPointers) delete ptr;
+    m_itemPointers.clear();
+    std::vector<CartItem> menuItems;
+    if (category == wxT("主食")) { menuItems = { {wxT("牛肉麵"), 180.0, 0}, {wxT("排骨飯"), 120.0, 0}, {wxT("義大利麵"), 200.0, 0}, {wxT("咖哩飯"), 160.0, 0} }; }
+    else if (category == wxT("飲料")) { menuItems = { {wxT("經典拿鐵"), 75.0, 0}, {wxT("紅茶"), 30.0, 0}, {wxT("柳橙汁"), 65.0, 0}, {wxT("可樂"), 25.0, 0} }; }
+    else if (category == wxT("甜點")) { menuItems = { {wxT("蘋果派"), 50.0, 0}, {wxT("巧克力蛋糕"), 90.0, 0}, {wxT("提拉米蘇"), 110.0, 0}, {wxT("布丁"), 60.0, 0} }; }
+    for (const auto& item : menuItems) {
+        wxPanel* itemPanel = new wxPanel(m_scrolledWindow1, wxID_ANY, wxDefaultPosition, wxSize(160, 200), wxBORDER_SIMPLE);
+        itemPanel->SetBackgroundColour(*wxWHITE);
+        wxBoxSizer* sz = new wxBoxSizer(wxVERTICAL);
+        if (m_imageCache.count(item.name)) { sz->Add(new wxStaticBitmap(itemPanel, wxID_ANY, m_imageCache[item.name]), 0, wxALIGN_CENTER | wxALL, 8); }
+        else { wxPanel* ph = new wxPanel(itemPanel, wxID_ANY, wxDefaultPosition, wxSize(140, 100)); ph->SetBackgroundColour(wxColour(240, 240, 240)); sz->Add(ph, 0, wxALIGN_CENTER | wxALL, 8); }
+        sz->Add(new wxStaticText(itemPanel, wxID_ANY, item.name), 0, wxALIGN_CENTER);
+        sz->Add(new wxStaticText(itemPanel, wxID_ANY, wxString::Format(wxT("$%.0f"), item.price)), 0, wxALIGN_CENTER);
+        itemPanel->SetSizerAndFit(sz);
+        CartItem* data = new CartItem(item);
+        itemPanel->SetClientData(data);
+        m_itemPointers.push_back(data);
+        itemPanel->Bind(wxEVT_LEFT_DOWN, &MainFrameLogic::OnItemClick, this);
+        gridSizer->Add(itemPanel, 0, wxALL, 8);
+    }
+    m_scrolledWindow1->Layout(); m_scrolledWindow1->FitInside();
+}
+
+void MainFrameLogic::OnItemClick(wxMouseEvent& event) {
+    wxPanel* p = (wxPanel*)event.GetEventObject();
+    CartItem* d = (CartItem*)p->GetClientData();
+    bool found = false;
+    for (auto& i : m_cartItems) { if (i.name == d->name) { i.quantity++; found = true; break; } }
+    if (!found) m_cartItems.push_back({ d->name, d->price, 1 });
+    UpdateCartUI(); UpdateTotalUI();
+}
+
+void MainFrameLogic::UpdateCartUI() {
+    m_listCtrl1->DeleteAllItems();
+    for (size_t i = 0; i < m_cartItems.size(); ++i) {
+        long idx = m_listCtrl1->InsertItem(i, m_cartItems[i].name);
+        m_listCtrl1->SetItem(idx, 1, wxString::Format(wxT("%d"), m_cartItems[i].quantity));
+        m_listCtrl1->SetItem(idx, 2, wxString::Format(wxT("%.2f"), m_cartItems[i].price));
+        m_listCtrl1->SetItem(idx, 3, wxString::Format(wxT("%.2f"), m_cartItems[i].price * m_cartItems[i].quantity));
+    }
+}
+
+void MainFrameLogic::UpdateTotalUI() {
+    double total = 0;
+    for (const auto& i : m_cartItems) total += i.price * i.quantity;
+    m_staticText9->SetLabel(wxString::Format(wxT("總計金額: $%.2f"), total));
+}
+
+void MainFrameLogic::OnCartRightClick(wxListEvent& event) { wxMenu menu; menu.Append(REMOVE_ITEM_BASE_ID + event.GetIndex(), wxT("移除商品")); PopupMenu(&menu); }
+
+void MainFrameLogic::OnRemoveItem(wxCommandEvent& event) {
+    int idx = event.GetId() - REMOVE_ITEM_BASE_ID;
+    if (idx >= 0 && idx < (int)m_cartItems.size()) { m_cartItems.erase(m_cartItems.begin() + idx); UpdateCartUI(); UpdateTotalUI(); }
+}
+
+void MainFrameLogic::OnCategoryClick(wxCommandEvent& event) { PopulateMenuPanel(((wxButton*)event.GetEventObject())->GetLabel()); }
+
+void MainFrameLogic::OnLogout(wxCommandEvent& event) { EntryFrame* e = new EntryFrame(NULL); e->Show(); this->Destroy(); }
+
+MainFrameLogic::~MainFrameLogic() { for (auto p : m_itemPointers) delete p; }
+
+// ===================== MyApp 實作 (解決截圖 3 的 OnInit 問題) =====================
+bool MyApp::OnInit() {
+    EntryFrame* e = new EntryFrame(NULL);
+    e->Show();
+    return true;
+}
